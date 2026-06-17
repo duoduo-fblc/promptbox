@@ -1,5 +1,6 @@
 import { useState } from "react";
 import "./App.css";
+import { LibraryWindow } from "./features/prompt-library/LibraryWindow";
 
 type Workspace = "quick-panel" | "library-window" | "settings";
 
@@ -54,7 +55,9 @@ export function App() {
         ))}
       </nav>
 
-      {active ? (
+      {activeWorkspace === "library-window" ? <LibraryWindow /> : null}
+
+      {active && activeWorkspace !== "library-window" ? (
         <section
           aria-label={active.label}
           className="workspace-panel"
