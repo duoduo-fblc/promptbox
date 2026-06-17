@@ -59,6 +59,42 @@ The `v0.1.0` release should include only the core local prompt workflow:
 
 Features such as cloud sync, accounts, sharing, teams, marketplace integrations, browser extensions, and AI-assisted prompt generation are intentionally outside the first release.
 
+## Development
+
+PromptBox is being scaffolded as a Tauri, React, and TypeScript desktop app.
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Run the web shell:
+
+```bash
+npm run dev
+```
+
+Run tests:
+
+```bash
+npm test
+```
+
+Build the web shell:
+
+```bash
+npm run build
+```
+
+Run the Tauri desktop shell:
+
+```bash
+npm run desktop:dev
+```
+
+The desktop command requires the Tauri system prerequisites for your operating system. On Windows, install Rust and the Microsoft C++ Build Tools before running the desktop shell.
+
 ## Documentation
 
 - [Roadmap](ROADMAP.md)
