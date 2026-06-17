@@ -90,6 +90,7 @@ impl PromptRepository {
             connection: Connection::open(path)?,
         };
         repository.migrate()?;
+        repository.seed_built_in_starter_prompts()?;
         Ok(repository)
     }
 
@@ -264,6 +265,66 @@ impl PromptRepository {
             .collect()
     }
 
+    pub fn seed_built_in_starter_prompts(&self) -> Result<usize> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let now = current_timestamp();
+        let mut inserted_count = 0;
+
+        for starter_prompt in STARTER_PROMPTS {
+            let already_seeded: Option<String> = transaction
+                .query_row(
+                    "SELECT id FROM prompts WHERE source = 'built-in' AND origin_id = ?1",
+                    params![starter_prompt.origin_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if already_seeded.is_some() {
+                continue;
+            }
+
+            let category = get_or_create_category(&transaction, starter_prompt.scenario, now)?;
+            let tags = starter_prompt
+                .tags
+                .iter()
+                .map(|tag| get_or_create_tag(&transaction, tag, now))
+                .collect::<Result<Vec<_>>>()?;
+            let tag_ids = tags.iter().map(|tag| tag.id.clone()).collect::<Vec<_>>();
+
+            transaction.execute(
+                "INSERT INTO prompts (
+                    id, title, content, description, category_id, source, language, notes,
+                    favorite, use_count, created_at, updated_at, last_used_at, origin_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 'built-in', ?6, ?7, 0, 0, ?8, ?9, NULL, ?10)",
+                params![
+                    starter_prompt.origin_id,
+                    starter_prompt.title,
+                    starter_prompt.content,
+                    starter_prompt.description,
+                    category.id,
+                    starter_prompt.language,
+                    starter_prompt.notes,
+                    now,
+                    now,
+                    starter_prompt.origin_id,
+                ],
+            )?;
+
+            let platforms = starter_prompt
+                .platforms
+                .iter()
+                .map(|platform| platform.to_string())
+                .collect::<Vec<_>>();
+
+            replace_prompt_platforms(&transaction, starter_prompt.origin_id, &platforms)?;
+            replace_prompt_tags(&transaction, starter_prompt.origin_id, &tag_ids)?;
+            inserted_count += 1;
+        }
+
+        transaction.commit()?;
+        Ok(inserted_count)
+    }
+
     pub fn update_prompt(&self, update: UpdatePrompt) -> Result<bool> {
         let updated_at = current_timestamp();
         let transaction = self.connection.unchecked_transaction()?;
@@ -281,7 +342,7 @@ impl PromptRepository {
                 updated_at = ?11,
                 last_used_at = ?12,
                 origin_id = ?13
-            WHERE id = ?1",
+            WHERE id = ?1 AND source = 'user'",
             params![
                 update.id,
                 update.title,
@@ -311,7 +372,10 @@ impl PromptRepository {
 
     pub fn delete_prompt(&self, id: &str) -> Result<bool> {
         self.connection
-            .execute("DELETE FROM prompts WHERE id = ?1", params![id])
+            .execute(
+                "DELETE FROM prompts WHERE id = ?1 AND source = 'user'",
+                params![id],
+            )
             .map(|deleted| deleted > 0)
     }
 
@@ -482,6 +546,360 @@ fn replace_prompt_platforms(
 
     Ok(())
 }
+
+fn get_or_create_category(connection: &Connection, name: &str, now: i64) -> Result<Category> {
+    let existing = connection
+        .query_row(
+            "SELECT id, name, created_at, updated_at FROM categories WHERE name = ?1",
+            params![name],
+            |row| {
+                Ok(Category {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+
+    if let Some(category) = existing {
+        return Ok(category);
+    }
+
+    let category = Category {
+        id: make_id("category"),
+        name: name.to_string(),
+        created_at: now,
+        updated_at: now,
+    };
+
+    connection.execute(
+        "INSERT INTO categories (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            category.id,
+            category.name,
+            category.created_at,
+            category.updated_at
+        ],
+    )?;
+
+    Ok(category)
+}
+
+fn get_or_create_tag(connection: &Connection, name: &str, now: i64) -> Result<Tag> {
+    let existing = connection
+        .query_row(
+            "SELECT id, name, created_at, updated_at FROM tags WHERE name = ?1",
+            params![name],
+            |row| {
+                Ok(Tag {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+
+    if let Some(tag) = existing {
+        return Ok(tag);
+    }
+
+    let tag = Tag {
+        id: make_id("tag"),
+        name: name.to_string(),
+        created_at: now,
+        updated_at: now,
+    };
+
+    connection.execute(
+        "INSERT INTO tags (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        params![tag.id, tag.name, tag.created_at, tag.updated_at],
+    )?;
+
+    Ok(tag)
+}
+
+struct StarterPrompt {
+    origin_id: &'static str,
+    title: &'static str,
+    content: &'static str,
+    description: &'static str,
+    scenario: &'static str,
+    tags: &'static [&'static str],
+    language: &'static str,
+    platforms: &'static [&'static str],
+    notes: &'static str,
+}
+
+const STARTER_PROMPTS: &[StarterPrompt] = &[
+    StarterPrompt {
+        origin_id: "starter/academic-literature-map",
+        title: "Map a Paper's Contribution",
+        content: "Read the paper details I provide and summarize its research question, method, evidence, main contribution, limitations, and what I should compare it against. Keep the summary precise and flag any claims that need checking against the source.",
+        description: "Turn a paper into a structured research-note summary.",
+        scenario: "Academic Writing",
+        tags: &["literature", "research"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Use with abstracts, notes, or pasted excerpts; verify details against the paper.",
+    },
+    StarterPrompt {
+        origin_id: "starter/academic-polish-paragraph",
+        title: "Polish an Academic Paragraph",
+        content: "Rewrite the paragraph below for clear academic English while preserving meaning, technical terms, citations, and uncertainty. After the rewrite, list the most important wording changes and why they improve clarity.",
+        description: "Improve academic tone without changing claims.",
+        scenario: "Academic Writing",
+        tags: &["polish", "SCI"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Do not use to fabricate citations or strengthen unsupported claims.",
+    },
+    StarterPrompt {
+        origin_id: "starter/academic-reviewer-response",
+        title: "Draft a Reviewer Response",
+        content: "Help me draft a respectful response to the reviewer comment below. Separate acknowledgement, planned revision, and manuscript change. Keep the tone professional and avoid overstating what the revision proves.",
+        description: "Structure a careful response letter draft.",
+        scenario: "Academic Writing",
+        tags: &["peer review", "revision"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Kimi"],
+        notes: "Review the final response manually before submission.",
+    },
+    StarterPrompt {
+        origin_id: "starter/academic-cn-to-en",
+        title: "中英学术表达转换",
+        content: "请将下面的中文学术段落改写为自然、准确的英文表达。保留原意、术语、数据和限定语，不新增文献或结论。最后列出可能需要作者确认的含义细节。",
+        description: "将中文科研表达转换为英文草稿。",
+        scenario: "Academic Writing",
+        tags: &["translation", "academic"],
+        language: "zh-CN",
+        platforms: &["Kimi", "Qwen", "DeepSeek", "ChatGPT"],
+        notes: "适合作为初稿，投稿前仍需人工校对。",
+    },
+    StarterPrompt {
+        origin_id: "starter/coding-debug-reproduction",
+        title: "Find the Smallest Reproduction",
+        content: "Given the bug report, logs, and relevant code below, help me isolate the smallest reproduction. Identify likely failing inputs, the expected behavior, the actual behavior, and the next diagnostic step before suggesting a fix.",
+        description: "Turn a broad bug into a focused debugging path.",
+        scenario: "Coding",
+        tags: &["debugging", "reproduction"],
+        language: "en",
+        platforms: &["Codex", "Claude Code", "ChatGPT"],
+        notes: "Prefer diagnosis before code changes.",
+    },
+    StarterPrompt {
+        origin_id: "starter/coding-review-risk",
+        title: "Review Code for Behavioral Risk",
+        content: "Review the diff below for bugs, regressions, missing tests, and edge cases. Prioritize concrete findings with file and line references. Keep style comments secondary unless they affect maintainability or behavior.",
+        description: "A focused code-review prompt for real defects.",
+        scenario: "Coding",
+        tags: &["review", "regression"],
+        language: "en",
+        platforms: &["Codex", "Claude Code"],
+        notes: "Use with your own code or code you have permission to review.",
+    },
+    StarterPrompt {
+        origin_id: "starter/coding-explain-module",
+        title: "Explain This Module",
+        content: "Explain the module below as if I need to modify it safely. Cover its public interface, key data flow, invariants, hidden assumptions, and where a small change could have surprising effects.",
+        description: "Build working context before editing unfamiliar code.",
+        scenario: "Coding",
+        tags: &["architecture", "onboarding"],
+        language: "en",
+        platforms: &["Codex", "Claude", "Gemini"],
+        notes: "Best with complete files or symbol-level context.",
+    },
+    StarterPrompt {
+        origin_id: "starter/coding-test-plan",
+        title: "Design a Test Plan",
+        content: "Given the feature or bugfix below, propose a compact test plan that verifies user-visible behavior through public interfaces. Separate critical path tests, edge cases, and tests that are unnecessary for this slice.",
+        description: "Plan focused tests without overfitting implementation.",
+        scenario: "Coding",
+        tags: &["testing", "TDD"],
+        language: "en",
+        platforms: &["Codex", "ChatGPT"],
+        notes: "Useful before implementation or review.",
+    },
+    StarterPrompt {
+        origin_id: "starter/writing-tighten-draft",
+        title: "Tighten a Draft",
+        content: "Edit the draft below to make it clearer, shorter, and more direct while keeping my voice and intent. Preserve important nuance. After the edit, list any sections where the argument still feels under-supported.",
+        description: "Improve clarity without flattening the author's voice.",
+        scenario: "General Writing",
+        tags: &["editing", "clarity"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Good for essays, posts, memos, and emails.",
+    },
+    StarterPrompt {
+        origin_id: "starter/writing-outline",
+        title: "Turn Notes into an Outline",
+        content: "Convert my rough notes into a coherent outline. Group related ideas, identify the likely thesis, mark gaps, and suggest a logical order. Do not invent facts; use placeholders where evidence is missing.",
+        description: "Shape scattered material into a usable structure.",
+        scenario: "General Writing",
+        tags: &["outline", "planning"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Best before drafting long-form writing.",
+    },
+    StarterPrompt {
+        origin_id: "starter/writing-email-professional",
+        title: "Rewrite a Professional Email",
+        content: "Rewrite the email below to be concise, polite, and clear. Preserve the request, deadline, and any constraints. Provide one direct version and one warmer version.",
+        description: "Make workplace messages easier to send.",
+        scenario: "General Writing",
+        tags: &["email", "work"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Check names, dates, and attachments before sending.",
+    },
+    StarterPrompt {
+        origin_id: "starter/writing-cn-polish",
+        title: "中文表达润色",
+        content: "请润色下面这段中文，让表达更清楚、自然、有条理。保留原意和关键信息，不夸大、不新增事实。最后说明你主要调整了哪些地方。",
+        description: "润色中文段落、说明或邮件。",
+        scenario: "General Writing",
+        tags: &["中文写作", "润色"],
+        language: "zh-CN",
+        platforms: &["Kimi", "Qwen", "DeepSeek"],
+        notes: "适合日常写作和工作表达。",
+    },
+    StarterPrompt {
+        origin_id: "starter/summarize-executive-brief",
+        title: "Executive Brief Summary",
+        content: "Summarize the material below for a busy decision-maker. Include context, key points, risks, open questions, and recommended next actions. Keep it concise and separate facts from interpretation.",
+        description: "Create a decision-oriented summary.",
+        scenario: "Summarization",
+        tags: &["brief", "decision"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Useful for reports, meeting notes, and long articles.",
+    },
+    StarterPrompt {
+        origin_id: "starter/summarize-meeting-actions",
+        title: "Extract Meeting Actions",
+        content: "From the meeting notes below, extract decisions, action items, owners, deadlines, unresolved questions, and follow-up messages to send. If an owner or date is missing, mark it as unclear.",
+        description: "Turn messy meeting notes into next steps.",
+        scenario: "Summarization",
+        tags: &["meeting", "actions"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Confirm assignments with the team before acting.",
+    },
+    StarterPrompt {
+        origin_id: "starter/summarize-compare-options",
+        title: "Compare Options from Notes",
+        content: "Compare the options described below in a table with criteria, strengths, weaknesses, risks, costs, and unknowns. End with a cautious recommendation based only on the provided information.",
+        description: "Make tradeoffs visible from rough notes.",
+        scenario: "Summarization",
+        tags: &["comparison", "decision"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Do not treat the recommendation as final without source review.",
+    },
+    StarterPrompt {
+        origin_id: "starter/summarize-cn-report",
+        title: "中文资料摘要",
+        content: "请总结下面的中文资料，分为背景、核心信息、重要细节、风险或不确定点、下一步建议。只基于原文，不补充未经提供的信息。",
+        description: "将中文长资料压缩成结构化摘要。",
+        scenario: "Summarization",
+        tags: &["中文摘要", "资料整理"],
+        language: "zh-CN",
+        platforms: &["Kimi", "Qwen", "DeepSeek"],
+        notes: "适合会议记录、报告和长文档初步整理。",
+    },
+    StarterPrompt {
+        origin_id: "starter/translation-faithful-en-zh",
+        title: "Faithful English to Chinese Translation",
+        content: "Translate the English text below into clear Simplified Chinese. Preserve meaning, tone, numbers, names, and technical terms. If a phrase has multiple possible meanings, provide the best translation and note the ambiguity.",
+        description: "Translate accurately with ambiguity notes.",
+        scenario: "Translation",
+        tags: &["translation", "English"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Kimi"],
+        notes: "Check specialized terminology for your field.",
+    },
+    StarterPrompt {
+        origin_id: "starter/translation-faithful-zh-en",
+        title: "忠实中文英译",
+        content: "请将下面的中文翻译成准确、自然的英文。保留原意、数字、名称、语气和专业术语。遇到可能有歧义的表达，请在译文后说明。",
+        description: "将中文内容翻译为自然英文。",
+        scenario: "Translation",
+        tags: &["translation", "Chinese"],
+        language: "zh-CN",
+        platforms: &["Kimi", "Qwen", "ChatGPT"],
+        notes: "适合邮件、说明、论文草稿和工作材料。",
+    },
+    StarterPrompt {
+        origin_id: "starter/translation-tone-options",
+        title: "Translate with Tone Options",
+        content: "Translate the text below and provide three versions: literal, polished professional, and friendly conversational. Preserve key facts and explain which version best fits the likely context.",
+        description: "Compare translation tones for different uses.",
+        scenario: "Translation",
+        tags: &["tone", "localization"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Choose the final tone based on audience and channel.",
+    },
+    StarterPrompt {
+        origin_id: "starter/translation-terminology-table",
+        title: "Build a Terminology Table",
+        content: "From the bilingual material below, create a terminology table with source term, recommended translation, context, and notes. Flag terms that need domain expert confirmation.",
+        description: "Keep translations consistent across a project.",
+        scenario: "Translation",
+        tags: &["terminology", "consistency"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Useful before translating long documents.",
+    },
+    StarterPrompt {
+        origin_id: "starter/career-resume-bullets",
+        title: "Improve Resume Bullets",
+        content: "Rewrite the resume bullets below to be specific, outcome-oriented, and honest. Preserve the real scope of work. If metrics are missing, suggest placeholders or questions instead of inventing numbers.",
+        description: "Sharpen resume bullets without fabrication.",
+        scenario: "Career",
+        tags: &["resume", "job search"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Keep claims truthful and verifiable.",
+    },
+    StarterPrompt {
+        origin_id: "starter/career-cover-letter",
+        title: "Draft a Targeted Cover Letter",
+        content: "Using my background and the job description below, draft a concise cover letter that connects my experience to the role. Avoid generic praise and do not claim experience I did not provide.",
+        description: "Create a role-specific cover letter draft.",
+        scenario: "Career",
+        tags: &["cover letter", "job search"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude", "Gemini"],
+        notes: "Review for accuracy before sending.",
+    },
+    StarterPrompt {
+        origin_id: "starter/career-interview-practice",
+        title: "Practice Interview Answers",
+        content: "Help me prepare an interview answer for the question below using my real experience. Structure it with situation, action, result, and reflection. Ask clarifying questions if my example lacks detail.",
+        description: "Shape honest interview stories.",
+        scenario: "Career",
+        tags: &["interview", "STAR"],
+        language: "en",
+        platforms: &["ChatGPT", "Claude"],
+        notes: "Best with real examples from your work or study.",
+    },
+    StarterPrompt {
+        origin_id: "starter/career-cn-self-intro",
+        title: "中文面试自我介绍",
+        content: "请根据我提供的经历，帮我整理一版中文面试自我介绍。突出与岗位相关的能力和项目，但不要夸大经历。给出 60 秒和 2 分钟两个版本。",
+        description: "准备真实、清晰的中文面试介绍。",
+        scenario: "Career",
+        tags: &["面试", "求职"],
+        language: "zh-CN",
+        platforms: &["Kimi", "Qwen", "DeepSeek"],
+        notes: "最终版本应按真实经历再核对。",
+    },
+];
 
 struct StoredPromptRow {
     id: String,
@@ -736,5 +1154,128 @@ mod tests {
         assert_eq!(stored.use_count, 0);
         assert_eq!(stored.last_used_at, None);
         assert_eq!(stored.origin_id, None);
+    }
+
+    #[test]
+    fn prompt_repository_seeds_original_built_in_starter_prompts_once() {
+        let repository = PromptRepository::open_in_memory().expect("repository opens");
+
+        let seeded_count = repository
+            .seed_built_in_starter_prompts()
+            .expect("starter prompts seed");
+        let reseeded_count = repository
+            .seed_built_in_starter_prompts()
+            .expect("starter prompts seed idempotently");
+        let prompts = repository.list_prompts().expect("prompts list");
+
+        assert!((20..=30).contains(&seeded_count));
+        assert_eq!(reseeded_count, 0);
+        assert_eq!(prompts.len(), seeded_count);
+
+        let mut scenario_names = prompts
+            .iter()
+            .map(|prompt| {
+                prompt
+                    .category
+                    .as_ref()
+                    .expect("starter prompt has category")
+                    .name
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        scenario_names.sort();
+        scenario_names.dedup();
+
+        assert!((4..=6).contains(&scenario_names.len()));
+        assert!(prompts
+            .iter()
+            .all(|prompt| prompt.source == PromptSource::BuiltIn));
+        assert!(prompts.iter().all(|prompt| prompt.language.is_some()));
+        assert!(prompts.iter().all(|prompt| prompt.origin_id.is_some()));
+        assert!(prompts.iter().any(|prompt| !prompt.platforms.is_empty()));
+    }
+
+    #[test]
+    fn prompt_repository_open_seeds_built_in_starters_for_new_local_database() {
+        let path = temporary_database_path("built-in-seed");
+        let prompt_count;
+
+        {
+            let repository = PromptRepository::open(&path).expect("repository opens");
+            let prompts = repository.list_prompts().expect("prompts list");
+
+            prompt_count = prompts.len();
+
+            assert!((20..=30).contains(&prompt_count));
+            assert!(prompts
+                .iter()
+                .all(|prompt| prompt.source == PromptSource::BuiltIn));
+            assert!(prompts.iter().all(|prompt| prompt.language.is_some()));
+            assert!(prompts.iter().all(|prompt| prompt.origin_id.is_some()));
+        }
+
+        {
+            let repository = PromptRepository::open(&path).expect("repository reopens");
+            let prompts = repository.list_prompts().expect("prompts list");
+
+            assert_eq!(prompts.len(), prompt_count);
+        }
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn prompt_repository_keeps_built_in_starter_prompts_read_only() {
+        let repository = PromptRepository::open_in_memory().expect("repository opens");
+        repository
+            .seed_built_in_starter_prompts()
+            .expect("starter prompts seed");
+        let built_in = repository
+            .list_prompts()
+            .expect("prompts list")
+            .into_iter()
+            .find(|prompt| prompt.source == PromptSource::BuiltIn)
+            .expect("built-in prompt exists");
+
+        let updated = repository
+            .update_prompt(UpdatePrompt {
+                id: built_in.id.clone(),
+                title: "Edited built-in prompt".to_string(),
+                content: "This edit should not be persisted.".to_string(),
+                description: built_in.description.clone(),
+                category_id: built_in
+                    .category
+                    .as_ref()
+                    .map(|category| category.id.clone()),
+                tag_ids: built_in.tags.iter().map(|tag| tag.id.clone()).collect(),
+                source: PromptSource::User,
+                language: built_in.language.clone(),
+                platforms: built_in.platforms.clone(),
+                notes: built_in.notes.clone(),
+                favorite: true,
+                use_count: 5,
+                last_used_at: Some(1_700_000_000),
+                origin_id: built_in.origin_id.clone(),
+            })
+            .expect("built-in update is rejected without database error");
+        let deleted = repository
+            .delete_prompt(&built_in.id)
+            .expect("built-in delete is rejected without database error");
+        let stored = repository
+            .get_prompt(&built_in.id)
+            .expect("built-in can be read")
+            .expect("built-in still exists");
+
+        assert_eq!(updated, false);
+        assert_eq!(deleted, false);
+        assert_eq!(stored, built_in);
+    }
+
+    fn temporary_database_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "promptbox-{name}-{}-{}.sqlite",
+            current_timestamp_nanos(),
+            ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 }
