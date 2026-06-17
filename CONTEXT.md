@@ -64,6 +64,30 @@ Default stack:
 
 Rust should stay thin at first and focus on desktop capabilities such as global shortcuts, clipboard access, tray behavior, local files, and SQLite commands.
 
+## Current Architecture And File Layout
+
+This layout is the current default for v0.1.0, not a permanent constraint. If a future issue requires a different structure, propose the change explicitly, explain why the current layout no longer fits, and update this section in the same change.
+
+PromptBox uses a feature-oriented frontend structure plus a thin Tauri backend.
+
+Frontend:
+
+- `src/app/`: application shell, top-level composition, routing or view switching.
+- `src/features/quick-panel/`: Quick Panel UI and behavior.
+- `src/features/library/`: Library Window UI for creating, editing, deleting, and organizing prompts.
+- `src/features/settings/`: Settings UI.
+- `src/features/prompt-library/`: core prompt domain model, repository interface, starter prompts, search, and ranking.
+- `src/features/import-export/`: JSON import/export behavior.
+- `src/features/i18n/`: language setup and locale dictionaries.
+- `src/shared/ui/`: reusable UI components that are not specific to one feature.
+- `src/shared/testing/`: shared test helpers.
+
+Tauri/Rust:
+
+- `src-tauri/src/commands/`: Tauri commands exposed to the frontend.
+- `src-tauri/src/db/`: SQLite setup, migrations, and database access.
+- `src-tauri/src/tray/`: tray lifecycle behavior.
+
 ## Core v0.1.0 Experience
 
 ### Quick Panel
