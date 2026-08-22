@@ -1,7 +1,11 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   createMyPrompt,
+  duplicateBuiltInPrompt,
+  listBuiltInPrompts,
   listMyPrompts,
+  searchPromptLibrary,
+  BuiltInPrompt,
   MyPrompt,
   MyPromptInput,
   updateMyPrompt
@@ -64,17 +68,21 @@ function splitCommaList(value: string): string[] {
 
 export function LibraryWindow() {
   const [form, setForm] = useState<PromptFormState>(emptyForm);
+  const [builtInPrompts, setBuiltInPrompts] = useState<BuiltInPrompt[]>([]);
   const [prompts, setPrompts] = useState<MyPrompt[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<MyPrompt[]>([]);
   const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
   const [status, setStatus] = useState("Ready");
 
   useEffect(() => {
     let active = true;
 
-    listMyPrompts()
-      .then((loadedPrompts) => {
+    Promise.all([listMyPrompts(), listBuiltInPrompts()])
+      .then(([loadedPrompts, loadedBuiltInPrompts]) => {
         if (active) {
           setPrompts(loadedPrompts);
+          setBuiltInPrompts(loadedBuiltInPrompts);
           setStatus("Ready");
         }
       })
@@ -122,6 +130,23 @@ export function LibraryWindow() {
       ...currentForm,
       [field]: value
     }));
+  }
+
+  async function handleDuplicateBuiltInPrompt(prompt: BuiltInPrompt) {
+    const duplicated = await duplicateBuiltInPrompt(prompt.id);
+
+    if (!duplicated) {
+      setStatus("Built-In Prompt was not duplicated / 内置提示词未复制");
+      return;
+    }
+
+    setPrompts((currentPrompts) => [...currentPrompts, duplicated]);
+    setStatus("Built-In Prompt duplicated / 内置提示词已复制");
+  }
+
+  async function handleSearch(query: string) {
+    setSearchQuery(query);
+    setSearchResults(query.trim() ? await searchPromptLibrary(query) : []);
   }
 
   return (
@@ -231,6 +256,25 @@ export function LibraryWindow() {
             <p aria-live="polite">{status}</p>
           </div>
 
+          <label>
+            Search Prompt Library
+            <input
+              value={searchQuery}
+              onChange={(event) => void handleSearch(event.target.value)}
+            />
+          </label>
+
+          {searchQuery.trim() ? (
+            <ul aria-label="Search results">
+              {searchResults.map((prompt) => (
+                <li key={prompt.id}>
+                  <strong>{prompt.title}</strong>
+                  <p>{prompt.description || prompt.category}</p>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
           {prompts.length === 0 ? (
             <p className="empty-state">No prompts yet.</p>
           ) : (
@@ -255,6 +299,31 @@ export function LibraryWindow() {
               ))}
             </ul>
           )}
+
+          <div aria-label="Built-In Prompts" className="built-in-prompt-list">
+            <p className="workspace-label">Built-In Prompts</p>
+            {builtInPrompts.length === 0 ? (
+              <p className="empty-state">No built-in prompts yet.</p>
+            ) : (
+              <ul>
+                {builtInPrompts.map((prompt) => (
+                  <li key={prompt.id}>
+                    <div>
+                      <strong>{prompt.title}</strong>
+                      <p>{prompt.description || prompt.category}</p>
+                    </div>
+                    <button
+                      className="secondary-button"
+                      onClick={() => void handleDuplicateBuiltInPrompt(prompt)}
+                      type="button"
+                    >
+                      Duplicate {prompt.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </aside>
       </div>
     </section>

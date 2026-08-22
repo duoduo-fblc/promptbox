@@ -80,6 +80,25 @@ pub struct UpdatePrompt {
     pub origin_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoredPrompt {
+    pub id: String,
+    pub origin_id: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+    pub language: Option<String>,
+    pub platforms: Vec<String>,
+    pub notes: Option<String>,
+    pub favorite: bool,
+    pub use_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
 pub struct PromptRepository {
     connection: Connection,
 }
@@ -265,6 +284,29 @@ impl PromptRepository {
             .collect()
     }
 
+    pub fn search_prompts(&self, query: &str) -> Result<Vec<Prompt>> {
+        let normalized_query = query.trim().to_lowercase();
+
+        if normalized_query.is_empty() {
+            return self.list_prompts();
+        }
+
+        let mut matches = self
+            .list_prompts()?
+            .into_iter()
+            .filter_map(|prompt| {
+                search_score(&prompt, &normalized_query).map(|score| (score, prompt))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|(left_score, left), (right_score, right)| {
+            right_score
+                .cmp(left_score)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+
+        Ok(matches.into_iter().map(|(_, prompt)| prompt).collect())
+    }
+
     pub fn seed_built_in_starter_prompts(&self) -> Result<usize> {
         let transaction = self.connection.unchecked_transaction()?;
         let now = current_timestamp();
@@ -368,6 +410,65 @@ impl PromptRepository {
         replace_prompt_tags(&transaction, &update.id, &update.tag_ids)?;
         transaction.commit()?;
         Ok(true)
+    }
+
+    pub fn record_prompt_use(&self, id: &str) -> Result<bool> {
+        let now = current_timestamp();
+        Ok(self.connection.execute(
+            "UPDATE prompts
+             SET use_count = use_count + 1,
+                 updated_at = ?2,
+                 last_used_at = ?2
+             WHERE id = ?1",
+            params![id, now],
+        )? > 0)
+    }
+
+    pub fn restore_user_prompts(&self, prompts: Vec<RestoredPrompt>) -> Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+
+        for prompt in prompts {
+            let category_id = prompt
+                .category
+                .as_deref()
+                .map(|name| get_or_create_category(&transaction, name, prompt.created_at))
+                .transpose()?
+                .map(|category| category.id);
+            let tag_ids = prompt
+                .tags
+                .iter()
+                .map(|name| get_or_create_tag(&transaction, name, prompt.created_at))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .map(|tag| tag.id)
+                .collect::<Vec<_>>();
+
+            transaction.execute(
+                "INSERT INTO prompts (
+                    id, title, content, description, category_id, source, language, notes,
+                    favorite, use_count, created_at, updated_at, last_used_at, origin_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 'user', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    prompt.id,
+                    prompt.title,
+                    prompt.content,
+                    prompt.description,
+                    category_id,
+                    prompt.language,
+                    prompt.notes,
+                    bool_to_i64(prompt.favorite),
+                    prompt.use_count,
+                    prompt.created_at,
+                    prompt.updated_at,
+                    prompt.last_used_at,
+                    prompt.origin_id,
+                ],
+            )?;
+            replace_prompt_platforms(&transaction, &prompt.id, &prompt.platforms)?;
+            replace_prompt_tags(&transaction, &prompt.id, &tag_ids)?;
+        }
+
+        transaction.commit()
     }
 
     pub fn delete_prompt(&self, id: &str) -> Result<bool> {
@@ -509,6 +610,72 @@ impl PromptRepository {
             .collect();
         platforms
     }
+}
+
+fn search_score(prompt: &Prompt, query: &str) -> Option<i64> {
+    let mut score = 0;
+    score += contains_search_query(&prompt.title, query)
+        .then_some(100)
+        .unwrap_or_default();
+    score += prompt
+        .description
+        .as_deref()
+        .is_some_and(|value| contains_search_query(value, query))
+        .then_some(80)
+        .unwrap_or_default();
+    score += prompt
+        .category
+        .as_ref()
+        .is_some_and(|category| contains_search_query(&category.name, query))
+        .then_some(75)
+        .unwrap_or_default();
+    score += prompt
+        .tags
+        .iter()
+        .any(|tag| contains_search_query(&tag.name, query))
+        .then_some(90)
+        .unwrap_or_default();
+    score += prompt
+        .platforms
+        .iter()
+        .any(|platform| contains_search_query(platform, query))
+        .then_some(60)
+        .unwrap_or_default();
+    score += prompt
+        .language
+        .as_deref()
+        .is_some_and(|value| contains_search_query(value, query))
+        .then_some(50)
+        .unwrap_or_default();
+    score += prompt
+        .notes
+        .as_deref()
+        .is_some_and(|value| contains_search_query(value, query))
+        .then_some(40)
+        .unwrap_or_default();
+    score += contains_search_query(&prompt.content, query)
+        .then_some(10)
+        .unwrap_or_default();
+
+    if score == 0 {
+        return None;
+    }
+
+    if prompt.favorite {
+        score += 20;
+    }
+    if prompt.source == PromptSource::User {
+        score += 5;
+    }
+    score += prompt.use_count.min(10);
+    if prompt.last_used_at.is_some() {
+        score += 3;
+    }
+    Some(score)
+}
+
+fn contains_search_query(value: &str, query: &str) -> bool {
+    value.to_lowercase().contains(query)
 }
 
 fn replace_prompt_tags(connection: &Connection, prompt_id: &str, tag_ids: &[String]) -> Result<()> {
@@ -1073,6 +1240,105 @@ mod tests {
         assert_eq!(stored.last_used_at, Some(1_700_000_000));
         assert_eq!(stored.origin_id.as_deref(), Some("starter/debug-test"));
         assert!(stored.updated_at >= created.updated_at);
+    }
+
+    #[test]
+    fn prompt_repository_ranks_title_matches_above_content_only_matches() {
+        let repository = PromptRepository::open_in_memory().expect("repository opens");
+        let category = repository.create_category("Research").expect("category");
+        let tag = repository.create_tag("review").expect("tag");
+        let title_match = repository
+            .create_prompt(NewPrompt {
+                title: "Literature synthesis".to_string(),
+                content: "Organize research notes.".to_string(),
+                favorite: false,
+                ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+            })
+            .expect("title-match prompt creates");
+        let content_match = repository
+            .create_prompt(NewPrompt {
+                title: "Research helper".to_string(),
+                content: "Use this for literature synthesis.".to_string(),
+                favorite: false,
+                ..sample_new_prompt(category.id, vec![tag.id])
+            })
+            .expect("content-match prompt creates");
+
+        let results = repository
+            .search_prompts("literature synthesis")
+            .expect("search succeeds");
+
+        assert_eq!(
+            results
+                .into_iter()
+                .map(|prompt| prompt.id)
+                .collect::<Vec<_>>(),
+            vec![title_match.id, content_match.id]
+        );
+    }
+
+    #[test]
+    fn prompt_repository_searches_every_prompt_metadata_field() {
+        let repository = PromptRepository::open_in_memory().expect("repository opens");
+        let category = repository.create_category("Research").expect("category");
+        let tag = repository.create_tag("review").expect("tag");
+        let cases = [
+            (
+                "description",
+                NewPrompt {
+                    description: Some("find-by-description".to_string()),
+                    ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+                },
+            ),
+            (
+                "category",
+                NewPrompt {
+                    category_id: Some(
+                        repository
+                            .create_category("find-by-category")
+                            .expect("category")
+                            .id,
+                    ),
+                    ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+                },
+            ),
+            (
+                "tag",
+                NewPrompt {
+                    tag_ids: vec![repository.create_tag("find-by-tag").expect("tag").id],
+                    ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+                },
+            ),
+            (
+                "platform",
+                NewPrompt {
+                    platforms: vec!["find-by-platform".to_string()],
+                    ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+                },
+            ),
+            (
+                "language",
+                NewPrompt {
+                    language: Some("find-by-language".to_string()),
+                    ..sample_new_prompt(category.id.clone(), vec![tag.id.clone()])
+                },
+            ),
+            (
+                "notes",
+                NewPrompt {
+                    notes: Some("find-by-notes".to_string()),
+                    ..sample_new_prompt(category.id, vec![tag.id])
+                },
+            ),
+        ];
+
+        for (field, prompt) in cases {
+            let created = repository.create_prompt(prompt).expect("prompt creates");
+            let results = repository
+                .search_prompts(&format!("find-by-{field}"))
+                .expect("search succeeds");
+            assert_eq!(results.first().map(|prompt| &prompt.id), Some(&created.id));
+        }
     }
 
     #[test]

@@ -74,9 +74,8 @@ Frontend:
 
 - `src/app/`: application shell, top-level composition, routing or view switching.
 - `src/features/quick-panel/`: Quick Panel UI and behavior.
-- `src/features/library/`: Library Window UI for creating, editing, deleting, and organizing prompts.
+- `src/features/prompt-library/`: core prompt domain model, repository interface, starter prompts, search, ranking, and the Library Window UI for creating, editing, and duplicating prompts. The UI remains here because it is currently coupled to the local prompt-library client; extract `src/features/library/` only when it gains independent behavior.
 - `src/features/settings/`: Settings UI.
-- `src/features/prompt-library/`: core prompt domain model, repository interface, starter prompts, search, and ranking.
 - `src/features/import-export/`: JSON import/export behavior.
 - `src/features/i18n/`: language setup and locale dictionaries.
 - `src/shared/ui/`: reusable UI components that are not specific to one feature.

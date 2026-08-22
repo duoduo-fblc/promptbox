@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
 import "./App.css";
+import { ImportExportPanel } from "./features/import-export/ImportExportPanel";
 import { LibraryWindow } from "./features/prompt-library/LibraryWindow";
+import { QuickPanel } from "./features/quick-panel/QuickPanel";
 
 type Workspace = "quick-panel" | "library-window" | "settings";
 
@@ -29,7 +32,22 @@ const workspaces: Array<{
 export function App() {
   const [activeWorkspace, setActiveWorkspace] =
     useState<Workspace>("quick-panel");
-  const active = workspaces.find((workspace) => workspace.id === activeWorkspace);
+  const [quickPanelOpen, setQuickPanelOpen] = useState(true);
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+
+    void listen("quick-panel:open", () => {
+      setActiveWorkspace("quick-panel");
+      setQuickPanelOpen(true);
+      setCopiedFeedback(false);
+    }).then((stopListening) => {
+      unlisten = stopListening;
+    });
+
+    return () => unlisten?.();
+  }, []);
 
   return (
     <main className="app-shell">
@@ -47,7 +65,10 @@ export function App() {
             aria-pressed={workspace.id === activeWorkspace}
             className="workspace-tab"
             key={workspace.id}
-            onClick={() => setActiveWorkspace(workspace.id)}
+            onClick={() => {
+              setActiveWorkspace(workspace.id);
+              if (workspace.id === "quick-panel") setQuickPanelOpen(true);
+            }}
             type="button"
           >
             {workspace.label}
@@ -55,22 +76,17 @@ export function App() {
         ))}
       </nav>
 
-      {activeWorkspace === "library-window" ? <LibraryWindow /> : null}
-
-      {active && activeWorkspace !== "library-window" ? (
-        <section
-          aria-label={active.label}
-          className="workspace-panel"
-          role="region"
-        >
-          <p className="workspace-label">{active.label}</p>
-          <h2>{active.summary}</h2>
-          <p>
-            This v0.1.0 shell is ready for future vertical slices to connect
-            local data, search, clipboard copy, and desktop behavior.
-          </p>
-        </section>
+      {activeWorkspace === "quick-panel" && quickPanelOpen ? (
+        <QuickPanel
+          onCopied={() => {
+            setQuickPanelOpen(false);
+            setCopiedFeedback(true);
+          }}
+        />
       ) : null}
+      {activeWorkspace === "library-window" ? <LibraryWindow /> : null}
+      {activeWorkspace === "settings" ? <ImportExportPanel /> : null}
+      {copiedFeedback ? <p aria-live="polite">Copied</p> : null}
     </main>
   );
 }
